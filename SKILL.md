@@ -34,7 +34,7 @@ boundaries"):
   the exact bytes it hashed (Q09; S005, S006, S015).
 - **No generalization.** A finding is scoped to the observed family, operation, version
   and input (Q10). One authored fixture never supports a general format claim.
-- **Registry is the only admission instrument.** §Gate registry below registers 17
+- **Registry is the only admission instrument.** §Gate registry below registers 42
   instrument blocks (`grep -c '^| name |' SKILL.md`), and each row's `kind` says whether it is a
   `gate` (admission) or a `probe` (measurement); the ten `verify_*.py` scripts and every
   other self-test are replay evidence, not admission, and a green `--self-test` is not a verdict
@@ -90,7 +90,7 @@ Precedent: `corpus/fixtures/firmware-r63/generator.py` plus its `truth.json`.
 | measure members | decompress with `decompressobj`; require `decoder.eof`; `member_size = len(image) - offset - len(decoder.unused_data)`; reject empty | trust the compressed length you intended | `decode_member`, `generator.py:39-49` |
 | measure regions | walk offsets in order; reject overlap; verify every padding span equals the declared fill byte; require the region table to sum to the image size | leave any byte uncovered by the table | `derive_regions`, `generator.py:52-101` |
 | record truth | `truth.json` shape: `image{path,sha256,size}`; `regions[]` = padding `{offset,size,kind,fill_hex}` or zlib `{offset,size,kind,name,decompressed_member{sha256,size}}`; `build_recipe{command,image_size,padding_byte_hex,compression{format,implementation,level,compile_version,runtime_version},python_version,determinism,members[{name,offset,payload_utf8}]}` | omit the recipe or the runtime versions that make regeneration reproducible | `truth.json` (73 lines) |
-| reproduce | copy the fixture directory into `/tmp/revenger-r64-*` and run the recorded recipe there (`python3 -B generator.py`), then byte-compare image and truth against the committed originals; record the interpreter and zlib versions the recipe embeds | run the generator inside `corpus/fixtures/`: it rewrites `firmware-r63.bin` and `truth.json` in place (`generator.py:149-150`), and `truth.json` embeds `zlib.ZLIB_RUNTIME_VERSION` (:131) and `platform.python_version()` (:133), so a different interpreter changes the truth even with identical payloads — a changed fixture byte voids the round (`reports/round-64/claims.md` §Harms) | `truth.json` `build_recipe.command`; `generator.py:131,133,149-150` |
+| reproduce | copy the fixture directory into `$SCRATCH` (set as at the top of `# Checklists`) and run the recorded recipe there (`python3 -B generator.py`), then byte-compare image and truth against the committed originals; record the interpreter and zlib versions the recipe embeds | run the generator inside `corpus/fixtures/`: it rewrites `firmware-r63.bin` and `truth.json` in place (`generator.py:149-150`), and `truth.json` embeds `zlib.ZLIB_RUNTIME_VERSION` (:131) and `platform.python_version()` (:133), so a different interpreter changes the truth even with identical payloads — a changed fixture byte voids the round (`reports/round-64/claims.md` §Harms) | `truth.json` `build_recipe.command`; `generator.py:131,133,149-150` |
 | pre-probe | before any producer call, test the fixture premise against the tool's **own signature list** and record the probe command, date, exit and output | assume a format name implies detectability | M33 (`round-63.md:218`) |
 | byte-verify | after every fixture edit and before the producer call, re-derive offsets, sizes and digests from the built bytes; retain failed inputs | state an offset or count from intent | Q06 |
 
@@ -103,7 +103,7 @@ above: `image{path,sha256,size}`; `members[]` with
 `size` fields include `headerSize` — the M38 defect was a `16 + len(payload)`
 chunk size against an 8-byte node header. The same scratch-only rule applies:
 `generator.py` writes `fixture.apk` (:197) and `truth.json` (:226) in place
-and the truth embeds `platform.python_version()`; regenerate only under `/tmp`.
+and the truth embeds `platform.python_version()`; regenerate only under `$SCRATCH`.
 
 M33's concrete lesson: the zero-finding image and the positive control differed before
 the producer call, and the positive control needed binwalk's `--search-all`. Probe first,
@@ -111,7 +111,7 @@ then record whichever way it falls (Q07).
 
 ## 3. Decision table — `corpus/SOURCES.md` rows and tiers
 
-Contract: fleet root `/home/vgpnk/Projects/shokunin/.ufo/waves/kaika/SOURCES-CONTRACT-v1.md`
+Contract: `<fleet-root>/.ufo/waves/kaika/SOURCES-CONTRACT-v1.md`
 (read-only, outside this lane and not lane-relative), restated for this lane by
 `corpus/SOURCES.md`.
 
@@ -186,10 +186,10 @@ names at least one limitation.
 The counter is a measurement instrument, not the gate (M34).
 
 - Count only a **committed** tree: `git archive <commit> corpus` extracted under
-  `/tmp/revenger-r66-*`; never the live working tree.
+  `$SCRATCH` (set with `$LANE` at the top of `# Checklists`); never the live working tree.
 - Run with `cwd=/` and absolute paths, as the contract requires
   (`reports/round-66/claims.md` §Frozen counter): from `/`,
-  `TMPDIR=/tmp/revenger-r66-counter-XXXX python3 -B /home/vgpnk/Projects/shokunin/revenger-shokunin/reports/round-66/measure.py /tmp/revenger-r66-counter-XXXX`,
+  `TMPDIR="$SCRATCH" python3 -B "$LANE/reports/round-66/measure.py" "$SCRATCH/T"`,
   with `<TREE>/corpus` present and `TMPDIR` under the same lane-owned scratch. A
   lane-root invocation is not the registered measurement; do not describe it as one.
 - Read these labels: `K_HELD`, `K_HELD_BACKED`, `K_ROW C05` (the round-66
@@ -263,7 +263,7 @@ awk -F'|' '/^\|[[:space:]]*S[0-9][0-9][0-9]+[[:space:]]*\|/ && NF==13 {s=$9; gsu
 - Census C (`SCORECARD.md`) runs all ten verifiers from the corpus tree and prints every
   exit code; **the census probe exits 0 even when constituent verifiers fail — inspect
   each printed exit**.
-- Fixture regeneration is **scratch-only**: `cp -a corpus/fixtures/firmware-r63 /tmp/revenger-r64-fixture && (cd /tmp/revenger-r64-fixture && python3 -B generator.py)`, then byte-compare both files with the committed originals. Never run the generator in place — `generator.py:149-150` overwrites the frozen image and truth, and the round's void conditions reject any changed `corpus/fixtures` byte. The recipe embeds `python_version` (:133) and zlib versions (:131), so a different interpreter changes the truth even when payloads match. The same rule binds `corpus/fixtures/apk-r65/generator.py` (:197 writes `fixture.apk`, :226 writes `truth.json`, the truth embeds `platform.python_version()`): `cp -a corpus/fixtures/apk-r65 /tmp/revenger-r66-apk && (cd /tmp/revenger-r66-apk && python3 -B generator.py)`, then byte-compare `fixture.apk` and `truth.json` against the committed pair.
+- Fixture regeneration is **scratch-only**: `cp -a corpus/fixtures/firmware-r63 "$SCRATCH/firmware-r63" && (cd "$SCRATCH/firmware-r63" && python3 -B generator.py)`, then byte-compare both files with the committed originals. Never run the generator in place — `generator.py:149-150` overwrites the frozen image and truth, and the round's void conditions reject any changed `corpus/fixtures` byte. The recipe embeds `python_version` (:133) and zlib versions (:131), so a different interpreter changes the truth even when payloads match. The same rule binds `corpus/fixtures/apk-r65/generator.py` (:197 writes `fixture.apk`, :226 writes `truth.json`, the truth embeds `platform.python_version()`): `cp -a corpus/fixtures/apk-r65 "$SCRATCH/apk-r65" && (cd "$SCRATCH/apk-r65" && python3 -B generator.py)`, then byte-compare `fixture.apk` and `truth.json` against the committed pair.
 - Verify cited paths still exist before citing: every path in §7 resolves in the lane tree at the header's provenance split.
 
 ### 6.5 Round-close gate (void conditions)
@@ -330,9 +330,9 @@ a rejected candidate keeps every byte except its `admission-status:` line.
 | kind | gate (committed, re-runnable verdict script this lane owns) |
 | entry command | `python3 -B corpus/self_assessment_check3.py --root <tree> --lane <repo>` (same tree shape as v2) |
 | verdict map | `0` `SELF_MISMATCH=0` · `1` at least one of SM1-SM6 non-zero · `2` could-not-evaluate (a required file is missing) · `64` usage |
-| self-test | `python3 -B corpus/self_assessment_check3.py --self-test` — v2's legs plus four real-format legs (stated cell true while the pointer cell disagrees → 0; stated cell false while the pointer cell agrees → 1; stated cell carrying no `N/D` → 1; a decoy pair in the axis cell does not decide) |
+| self-test | `python3 -B corpus/self_assessment_check3.py --self-test` — v2's legs plus four real-format legs (stated cell true while the pointer cell disagrees → 0; stated cell false while the pointer cell agrees → 1; stated cell carrying no `N/D` → 1; a decoy pair in the axis cell does not decide) plus six row-selection legs (a later no-harm row or prose line that names the metric is not the K statement; a false or numberless claim row still scores 1) |
 | measured-against | frozen battery `reports/round-91/sm6_battery_v3.py` (21 hand-labelled cases, 9 of them the lane's own table-row format) plus the real-tree leg: v2 `SM6_MISCLASS=5/22` (`reports/round-91/c1-red-v2.log`), v1 `11/22` (`reports/round-91/c1-red-v1.log`); v3 `0/22` with `MUTANTS_KILLED=11/11` (`reports/round-91/c1-after.log`). Held-out 22-case probe: v3 0/22, v2 5/22 (`revenger-shokunin/.ufo/waves/round-91/w1/ReviewerR91C1.md`) |
-| what a green run does NOT establish | SM1–SM5 limits are v1's; SM6 reads only the LAST SCORECARD line naming `K_HELD_BACKED` and its **stated cell** (cell index 2 of a ≥5-cell row, else the whole line), truncated at `K_HELD_BACKED_STRICT`. Eight rule elements have no discriminating battery case and 6 of 17 attributed implementation mutants survive the frozen battery (`.ufo/waves/round-91/w1/ExecR91BatteryX.md`, `MutR91Sm6.md`), so a fitted implementation can pass: the held-out probe, not the battery, is the discriminating check. Rule step 1 also means a *prose* line below the row that names the metric wins the "last line" slot and scores 1 (observed on this round's own SCORECARD before the sentence was reworded) — the r92 fix is to select the last table row, not the last line |
+| what a green run does NOT establish | SM1–SM5 limits are v1's; SM6 reads only the LAST SCORECARD K claim row naming `K_HELD_BACKED` (axis cell names `K`, or the stated cell names the metric; the last line when the file has no such table row) and its **stated cell** (cell index 2 of a ≥5-cell row, else the whole line), truncated at `K_HELD_BACKED_STRICT`. Eight rule elements have no discriminating battery case and 6 of 17 attributed implementation mutants survive the frozen battery (`.ufo/waves/round-91/w1/ExecR91BatteryX.md`, `MutR91Sm6.md`), so a fitted implementation can pass: the held-out probe, not the battery, is the discriminating check. Until 2026-12-21 rule step 1 took the last *line* that named the metric, so a later prose line or no-harm row scored a false 1 (`SCORECARD.md` round-99 no-harm row); a claim row that never writes `K_HELD_BACKED` is still not seen |
 | write scope | read-only over TREE; runs `git cat-file -e` in the lane repo; writes nothing outside its own temp dirs |
 | owner | revenger |
 
@@ -466,9 +466,9 @@ a rejected candidate keeps every byte except its `admission-status:` line.
 | kind | probe-as-gate (it returns 0/1 and can fail, but it is NOT admitted as a gate: `--selftest` never calls `main`, and mutation shows the printed count and the exit code are unconstrained by the hermetic legs — `MutR89Census` mutants a/c/d/e survive `--selftest`) |
 | entry command | `PYTHONUTF8=1 python3 -B corpus/census_reprobe.py --root TREE` (cwd = lane root; `TREE` holds `corpus/knowledge/{seed.md,2026-10-12-rea-readiness-checklist.md}`; `--json` is the declared machine form; `--selftest` is the hermetic leg set) |
 | verdict map | `0` clean (zero findings) · `1` findings (one per probe spec, NOT per row — `CENSUS_STALE_UNFLAGGED = len(findings)`) · `2` could-not-evaluate (a census file missing) · `64` usage — declared per PROTOCOL §Gate standard §Verdict |
-| self-test | `PYTHONUTF8=1 python3 -B corpus/census_reprobe.py --selftest` (spelling `--selftest`) — nine legs, last line `CENSUS_SELFTEST=pass`, exit 0 (`reports/round-89/census-selftest.log`). **Named limitation (measured):** no leg plants the forbidden-opposite branch, so that rule is unverified; the legs run `check_rows` on synthetic tables and never `main` |
-| declared scan contract | the last two cells (observed, verdict) of the last row carrying each id in the two census files (the mint cell is never scored); per probe kind: presence requires the literal `present`/`absent` and forbids the opposite literal; version requires the live version token; import requires `imports`/`fails`; mcp requires the live `rea-agents@<v>` spec; listing requires every live `*.md` name and rejects phantom names. **Named limitations (all measured round 89):** (1) one scored string per row, so a row with two probes of opposite live state (K04: ghidra present, ida absent) can never satisfy both — floor 1 finding, truthful-literal 2, zero unreachable without editing the bytes or faking PATH (`ReviewerR89C1`, `CriticR89Claims`); (2) substring matching, so a negated wording (`not present`, `imports? no`) passes a presence probe — an inverted census scores byte-identically to an honest one (`ReviewerR89C1` D2); (3) rows are keyed by id across both files, so a corrected row in the wrong file masks the stale one (D3); (4) every fact is PATH/HOME-relative — the same tree scores 2, 8 or 10 across shells (D4); (5) honest synonym wording (`on PATH at /usr/bin/ghidra`) is rejected by rule (D6) |
-| pinned-value path | instrument bytes sha256 `c3127ffc18a54f85f01e2fb88f50b5db694484588e5b7467ae5567ffdd3b648a` (pinned at the r89 freeze `c84339c`, `reports/round-89/instrument-pins.log`); red receipt `reports/round-89/census-red.log` (10 findings over the base census archive, exit 1) and after receipt `reports/round-89/c1-after.log` (2 findings, K04 only, exit 1 — the frozen target 0 was NOT reached); blind-token control `reports/round-89/junk-control.log` (7); measurement environment `reports/round-89/environment.log` (any quoted count names it) |
+| self-test | `PYTHONUTF8=1 python3 -B corpus/census_reprobe.py --selftest` (spelling `--selftest`) — eleven legs, last line `CENSUS_SELFTEST=pass`, exit 0 (the round-89 log, `reports/round-89/census-selftest.log`, shows the nine legs of the pinned r89 bytes). **Named limitation (measured):** the legs run `check_rows` on synthetic tables and never `main` |
+| declared scan contract | the last two cells (observed, verdict) of the last row carrying each id in the two census files (the mint cell is never scored); per probe kind: presence requires the literal `present`/`absent` and forbids the opposite literal; version requires the live version token; import requires `imports`/`fails`; mcp requires the live `rea-agents@<v>` spec; listing requires every live `*.md` name and rejects phantom names. **Named limitations (all measured round 89):** (1) a presence probe scores the clauses that name its tool beside `present`/`absent`, else the whole scored string (since 2026-12-21; the r89 bytes scored one string per row, so K04 — ghidra present, ida absent — could never score zero: `ReviewerR89C1`, `CriticR89Claims`); (2) substring matching, so a negated wording (`not present`, `imports? no`) passes a presence probe — an inverted census scores byte-identically to an honest one (`ReviewerR89C1` D2); (3) rows are keyed by id across both files, so a corrected row in the wrong file masks the stale one (D3); (4) every fact is PATH/HOME-relative — the same tree scores 2, 8 or 10 across shells (D4); (5) honest synonym wording (`on PATH at /usr/bin/ghidra`) is rejected by rule (D6) |
+| pinned-value path | round-89 instrument bytes, before the 2026-12-21 repair (argv commands, clause-scoped presence, strict arguments; `git show c84339c:corpus/census_reprobe.py`), sha256 `c3127ffc18a54f85f01e2fb88f50b5db694484588e5b7467ae5567ffdd3b648a` (pinned at the r89 freeze `c84339c`, `reports/round-89/instrument-pins.log`); red receipt `reports/round-89/census-red.log` (10 findings over the base census archive, exit 1) and after receipt `reports/round-89/c1-after.log` (2 findings, K04 only, exit 1 — the frozen target 0 was NOT reached); blind-token control `reports/round-89/junk-control.log` (7); measurement environment `reports/round-89/environment.log` (any quoted count names it) |
 | write scope | read-only over the lane tree and the live host (PATH lookups, four fixed version commands, `import pwn`, `~/.agents/skills/reverse-engineer-anything`, `~/.omp/agent/mcp.json` — only the `rea` entry's `args` are read, never `env`); writes nothing, creates no temp tree |
 | owner | revenger |
 
@@ -808,11 +808,18 @@ reaches them. Host tool presence is in `reports/round-73/tool-probes.md` and is 
 Operability half of the round-64 SKILL candidate (SHONEN box 1); merges with the
 descriptive half drafted by `R64SkillDraft`. Every command below was copied
 verbatim from the named `file:line` in this lane repo, or from the fleet contract
-that the lane's own `corpus/SOURCES.md:3` names as governing. Nothing is
-transcribed from memory. All commands are read-only: none writes into `corpus/`,
-none runs `git`/`jj` mutations, none installs software.
+that the lane's own `corpus/SOURCES.md:3` names as governing; host paths are
+replaced by the variables below. Nothing is transcribed from memory. All commands
+are read-only: none writes into `corpus/`, none runs `git`/`jj` mutations, none installs software.
 
-Lane root for every step unless stated: `/home/vgpnk/Projects/shokunin/revenger-shokunin`.
+Every step runs from the lane root, this checkout, unless stated. Set once per shell:
+
+```sh
+LANE=$(git rev-parse --show-toplevel)
+mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/shokunin-binary-forensics"
+SCRATCH=$(mktemp -d -p "${XDG_CACHE_HOME:-$HOME/.cache}/shokunin-binary-forensics")
+FLEET=/path/to/shokunin   # the VeigaPunk/shokunin checkout; used by §4a only
+```
 
 ## 1. Verifier census — ten saved-ledger replay verifiers
 
@@ -889,14 +896,14 @@ python3 -B reports/round-66/measure.py TREE
 `TREE` is the only argument; it must contain `corpus/` or the probe exits with
 `usage: measure.py TREE (TREE/corpus must exist)`. The contract fixes the rest:
 TREE is a committed `git archive <commit> corpus` extraction, cwd=`/`, TMPDIR
-under lane-owned `/tmp/revenger-r66-*`. Never point it at the working tree. The
-committed invocation shape below is quoted byte-identical from a round-63
-record; change only the archive commit and the counter path before running it
-for this round:
+under the lane-owned `$SCRATCH`. Never point it at the working tree. The
+invocation shape below is a round-63 record's, with its host paths replaced by
+`$LANE` and `$SCRATCH`; change only the archive commit and the counter path
+before running it for this round:
 
 ```sh
-git -C /home/vgpnk/Projects/shokunin/revenger-shokunin archive db55bd6 corpus | tar -x -C /tmp/T
-cd / && python3 -B /home/vgpnk/Projects/shokunin/revenger-shokunin/reports/round-66/measure.py /tmp/T
+mkdir -p "$SCRATCH/T" && git -C "$LANE" archive db55bd6 corpus | tar -x -C "$SCRATCH/T"
+(cd / && TMPDIR="$SCRATCH" python3 -B "$LANE/reports/round-66/measure.py" "$SCRATCH/T")
 ```
 
 Inside, the probe copies `corpus` into its own temp dirs for each mutant run
@@ -937,28 +944,20 @@ claim satisfaction (M34, `corpus/lessons/round-63.md`).
 ### 4a. Fleet read-only registry checker (the round's census numbers)
 
 Source: `.ufo/waves/round-63/falsify/W2FinalIndependent.md:151-152`. The script is
-fleet-owned (`/home/vgpnk/Projects/shokunin/scripts/sources-census.sh`): run it,
-never edit it.
+fleet-owned (`$FLEET/scripts/sources-census.sh`): run it, never edit it.
 
 ```sh
-/home/vgpnk/Projects/shokunin/scripts/sources-census.sh validate --today 2026-10-24 /home/vgpnk/Projects/shokunin/revenger-shokunin
-/home/vgpnk/Projects/shokunin/scripts/sources-census.sh census /home/vgpnk/Projects/shokunin/revenger-shokunin
+bash "$FLEET/scripts/sources-census.sh" validate --root "$FLEET" "$LANE"
+bash "$FLEET/scripts/sources-census.sh" census --root "$FLEET" "$LANE"
 ```
 
-**This host (2026-11-01, r77 carry-in):** both the old-host literal above and
-the closure contract's lane-id form `sources-census.sh validate --root
-<fleet-root> revenger` fail here — a lane id resolves to
-`<root>/<id>-shokunin/`, which does not exist on this layout (re-run
-2026-11-01: exit 2, `revenger missing … revenger-shokunin/corpus/SOURCES.md`).
-The sanctioned invocation form on this host is the **explicit lane dir**:
+Pass the lane as an **explicit directory**. The closure contract's lane-id form
+(`validate --root <fleet-root> revenger`) resolves to
+`<root>/revenger-shokunin/` and exits 2 where the lane is checked out under
+another name (re-run 2026-11-01: `revenger missing …
+revenger-shokunin/corpus/SOURCES.md`).
 
-```sh
-bash <fleet-root>/scripts/sources-census.sh validate --root <fleet-root> <lane-dir>
-# e.g. (fleet root = the shokunin-clone checkout; lane dir = this repo):
-bash C:/Users/jpvei/.zcode/workspace/95b1ba4d-5089-47a4-9fd8-54adebbce2ae/shokunin-clone/shokunin/scripts/sources-census.sh validate --root C:/Users/jpvei/.zcode/workspace/95b1ba4d-5089-47a4-9fd8-54adebbce2ae/shokunin-clone/shokunin C:/Users/jpvei/.zcode/workspace/95b1ba4d-5089-47a4-9fd8-54adebbce2ae/fleet/shokunin-binary-forensics
-```
-
-exit 0 with the disclosed W01/W04 warnings; the same output shape as the
+`validate` exits 0 with the disclosed W01/W04 warnings; the same output shape as the
 round-end census receipts (`reports/round-<N>/census-after.log`).
 
 Promised outcome: TSV on stdout, `lane<TAB>code-or-metric<TAB>value…`; exit `0`

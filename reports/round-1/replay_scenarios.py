@@ -13,14 +13,17 @@ semantic/path checking, never to an incidental raw-hash mismatch. Evidence IDs
 are never changed; the runner re-reads each mutated tree and fails itself if
 the forgery touched anything beyond the declared field. Original input bytes
 are SHA-256 snapshotted before and after and never written. Temporary trees
-are removed unless --keep-temp. Exit 0 only when every acceptance is met:
+are removed unless --keep-temp and live under --scratch, else $TMPDIR, else the
+user cache directory, never the system /tmp. Exit 0 only when every acceptance is met:
 positives 3/3, expected rejections 6/6, inputs 9/9 unchanged, verifier script
-unchanged, cleanup verified. Stdlib only; deterministic verdicts.
+unchanged, cleanup verified; 1 on a miss, 2 when inputs or scratch are
+unavailable, 64 on usage. Stdlib only; deterministic verdicts.
 """
 import argparse
 import copy
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -357,15 +360,35 @@ def build_scenarios():
     ]
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):  # usage errors use the lane's 64
+        self.print_usage(sys.stderr)
+        print(f"error: {message}", file=sys.stderr)
+        raise SystemExit(64)
+
+
+def default_scratch():
+    if os.environ.get("TMPDIR"):
+        return Path(os.environ["TMPDIR"])
+    cache = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(cache) / "shokunin-binary-forensics"
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = Parser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument("--corpus", default=str(LANE_ROOT / "corpus"),
                         help="corpus root containing the verifier, fixtures/pe-rNN and "
                              "live/runs/round-NN records; point at an isolated git-archive "
                              "extraction for reproducible before measurements")
     parser.add_argument("--keep-temp", action="store_true",
                         help="keep staged temporary trees and print their paths")
+    parser.add_argument("--scratch", type=Path,
+                        help="directory for the staged trees (default: $TMPDIR, else "
+                             "shokunin-binary-forensics under the user cache directory)")
     args = parser.parse_args()
+    options = [a.split("=", 1)[0] for a in sys.argv[1:] if a.startswith("--")]
+    if len(set(options)) != len(options):
+        parser.error("repeated option")
 
     corpus = Path(args.corpus).resolve()
     inventory = corpus_inventory(corpus)
@@ -380,7 +403,14 @@ def main():
     emit({"event": "corpus-snapshot", "phase": "before", "corpus": str(corpus),
           "sha256": before, "inputs_note": INPUT_ROUNDS_NOTE})
 
-    base = Path(tempfile.mkdtemp(prefix="shokunin-replay-r1-"))
+    scratch = (args.scratch or default_scratch()).resolve()
+    try:
+        scratch.mkdir(parents=True, exist_ok=True)
+        base = Path(tempfile.mkdtemp(prefix="shokunin-replay-r1-", dir=scratch))
+    except OSError as error:
+        emit({"event": "setup", "met": False, "scratch": str(scratch), "error": str(error)})
+        print("RESULT FAIL exit=2 (scratch directory unavailable)")
+        return 2
     unrelated_cwd = base / "unrelated-cwd"
     unrelated_cwd.mkdir()
     records = []

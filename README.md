@@ -43,6 +43,8 @@ requires a nine-section report whose impact lines are evidence-bound or
 explicitly unknown. The defective package in `fixtures/exercise-r1-defective/`
 prints `B05`, `R04`, `R05`, `R08` and exits 1. A green run establishes
 structure and binding only: not truth, authorization, or publishability.
+`build_exercise.py --verify` only reads; without the flag it rebuilds the two
+`client.zip` files and `truth.json`.
 
 
 ## Saved named-icon ledger replay
@@ -72,6 +74,8 @@ python3 -B reports/round-1/replay_scenarios.py
 
 It exercises the real verifier in three cwd/path contexts and six individually
 forged saved-record copies, checking that original inputs remain unchanged.
+Staged copies go under `--scratch DIR`, else `$TMPDIR`, else the user cache
+directory, and are removed afterwards.
 Exit 0 means this bounded battery passed; it does not admit a training round.
 The current interactive continuation has a validated, undispatched 32-scope
 audit plan but missing required global route bindings. See

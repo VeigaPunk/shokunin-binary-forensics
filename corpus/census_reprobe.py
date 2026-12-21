@@ -15,8 +15,12 @@ last two cells are scored: the mint cell legitimately records the old state.
 
 A row MISMATCHES when the scored cells fail to state the live value:
   presence  live on PATH -> must contain `present` and must not contain
-            `absent`; live off PATH -> must contain `absent`.
-  version   must contain the live version token (first line of the command).
+            `absent`; live off PATH -> the reverse. When clauses of the scored
+            cells (split at `;`, `,` and `|`) name the tool beside one of those
+            words, only those clauses are scored, so one row can state
+            opposite facts about two tools.
+  version   must contain the live version token (first line of the command);
+            a command that cannot run -> must contain `absent`.
   import    import succeeds -> must contain `imports` and must not contain
             `fails`/`ModuleNotFound`; fails -> must contain `fails`.
   mcp       server key `rea` must exist; the row must contain the live
@@ -32,7 +36,8 @@ Usage:
         TREE holds corpus/knowledge/{seed.md,2026-10-12-rea-readiness-checklist.md}.
     python3 -B corpus/census_reprobe.py --selftest
         Hermetic: one planted defect per rule kind scores exactly one
-        mismatch and a clean fixture scores zero.
+        mismatch and a clean fixture scores zero; a row stating two tools in
+        opposite states scores zero, and two when both are swapped.
 
 Prints `CENSUS_ROWS=<n>`, one `CENSUS_MISMATCH <id> ...` line per mismatch and
 `CENSUS_STALE_UNFLAGGED=<n>`. Exit 0 iff n == 0, 1 if n > 0, 2 when a required
@@ -78,8 +83,9 @@ ROWS = {
 
 
 def first_line(cmd):
+    """First output line of a fixed, space-separated command, run without a shell."""
     try:
-        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(cmd.split(), capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     out = (r.stdout or r.stderr).strip().splitlines()
@@ -138,7 +144,7 @@ def live(spec):
     if kind == "version":
         v = first_line(arg)
         if v is None:
-            return (kind, arg, [], [])
+            return (kind, arg, ["absent"], [])
         m = re.search(r"\d+(?:\.\d+)+", v)
         return (kind, arg, [m.group(0) if m else v], [])
     if kind == "import":
@@ -176,6 +182,14 @@ def scored_text(line):
     return " | ".join(cells[-2:]) if len(cells) >= 2 else line
 
 
+def presence_text(text, tool):
+    """The clauses that state `tool` present or absent, else the whole scored text."""
+    clauses = [c for c in re.split(r"[;,|]", text)
+               if re.search(rf"(?<![\w-]){re.escape(tool)}(?![\w-])", c)
+               and re.search(r"\b(?:present|absent)\b", c)]
+    return " | ".join(clauses) or text
+
+
 def check_rows(root):
     files = {"seed": root / SEED, "check": root / CHECK}
     for p in files.values():
@@ -195,9 +209,10 @@ def check_rows(root):
             findings.append(f"CENSUS_MISMATCH {rid} row-absent")
             continue
         rows += 1
-        text = scored_text(line).lower()
+        row_text = scored_text(line).lower()
         for spec in specs:
             kind, arg, tokens, forbidden = live(spec)
+            text = presence_text(row_text, arg) if kind == "presence" else row_text
             if kind == "listing" and tokens and tokens != ["absent"]:
                 named = set(re.findall(r"([\w.-]+\.md)", text))
                 live_l = {t.lower() for t in tokens}
@@ -238,6 +253,7 @@ def _fixture(tmp):
     check = [
         "| K01 | mint ABSENT | now present | STALE -> present |",
         "| K02 | mint | imports | holds |",
+        "| K03 | mint ABSENT | jadx present at /bin/jadx; ida absent | STALE -> jadx present, ida absent |",
     ]
     (d / CHECK).write_text("\n".join(check) + "\n")
     return d
@@ -250,6 +266,7 @@ def selftest():
             ("listing", "skill_dir"): (["skill.md"], []),
             ("skill", None): (["9.9", "7"], []),
             ("presence", "jadx"): (["present"], ["absent"]),
+            ("presence", "ida"): (["absent"], ["present"]),
             ("pin", None): (["rea-agents@9.9"], []),
             ("version", "node --version"): (["v1.2.3"], []),
             ("version", "npm --version"): (["4.5.6"], []),
@@ -271,12 +288,14 @@ def selftest():
         "F06": ("seed", [("mcp", None)]),
         "K01": ("check", [("presence", "jadx")]),
         "K02": ("check", [("import", "pwn")]),
+        "K03": ("check", [("presence", "jadx"), ("presence", "ida")]),
     }
-    legs = []
+    missing = real(("version", "revenger-no-such-command --version"))
+    legs = [("version-command-missing", missing[2] == ["absent"], missing)]
     with tempfile.TemporaryDirectory() as tmp:
         root = _fixture(tmp)
         rows, findings = check_rows(root)
-        legs.append(("clean", rows == 8 and not findings, findings))
+        legs.append(("clean", rows == 9 and not findings, findings))
         plants = [
             ("presence-opposite", "K01", "| K01 | mint ABSENT | now absent | holds |"),
             ("presence-unstated", "K01", "| K01 | mint ABSENT | not on path | holds |"),
@@ -286,6 +305,7 @@ def selftest():
             ("listing-phantom", "F01", "| F01 | mint | p | `SKILL.md`, `gone.md` | holds |"),
             ("skill-missing", "F02", "| F02 | mint | p | version 9.9 | STALE -> 9.9 |"),
             ("pin-missing", "F04", "| F04 | mint | p | `rea-agents@1.0` | holds |"),
+            ("presence-pair-swapped", "K03", "| K03 | mint | jadx absent; ida present | holds |"),
         ]
         for name, rid, line in plants:
             with tempfile.TemporaryDirectory() as t2:
@@ -297,7 +317,7 @@ def selftest():
                 target.write_text("\n".join(body) + "\n")
                 _, f2 = check_rows(r2)
                 hit = [x for x in f2 if x.startswith(f"CENSUS_MISMATCH {rid} ")]
-                legs.append((name, len(hit) >= 1, f2))
+                legs.append((name, len(hit) == (2 if name == "presence-pair-swapped" else 1), f2))
     ok = all(v for _, v, _ in legs)
     for name, verdict, findings in legs:
         print(f"CENSUS_SELFTEST_{name}={'ok' if verdict else 'FAIL'}")
@@ -309,13 +329,14 @@ def selftest():
 
 
 def main(argv):
-    if "--selftest" in argv:
+    if argv == ["--selftest"]:
         return selftest()
-    if "--root" not in argv:
-        print(__doc__.strip().splitlines()[-1], file=sys.stderr)
+    rest = [a for a in argv if a != "--json"]
+    if (len(rest) != 2 or rest[0] != "--root" or rest[1].startswith("--")
+            or argv.count("--json") > 1):
         print("usage: census_reprobe.py --root TREE [--json] | --selftest", file=sys.stderr)
         return 64
-    root = Path(argv[argv.index("--root") + 1])
+    root = Path(rest[1])
     rows, findings = check_rows(root)
     if rows is None:
         for f in findings:

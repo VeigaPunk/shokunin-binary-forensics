@@ -10,15 +10,18 @@ Usage (from the lane root):
 
     python3 -B corpus/training/bounty-triage/fixtures/build_exercise.py
     python3 -B corpus/training/bounty-triage/fixtures/build_exercise.py --verify
+    python3 -B corpus/training/bounty-triage/fixtures/build_exercise.py --self-test
 
-Both modes rewrite `artifacts/client.zip` in the two exercise packages and
-`truth.json`.  `--verify` additionally checks that every `scope.json` and
-`report.md` digest still names the built bytes; a mismatch exits 1 and the
-exercise text must be repaired, never the artifact silently regenerated into a
-different digest.
+The build writes `artifacts/client.zip` in the two exercise packages and
+`truth.json`, each by temp file and rename, and only when the bytes differ.
+`--verify` writes nothing: it compares the three files with the bytes a build
+would produce and checks that every `scope.json` and `report.md` digest names
+them; a mismatch exits 1 and the exercise text must be repaired, never the
+artifact silently regenerated into a different digest.  `--self-test` runs both
+modes over a temporary copy.  `--json` prints one JSON document instead of text.
 
-Exit codes: 0 built/verified · 1 digest drift or unreadable package · 2 unreadable
-truth/artifact · 64 usage.
+Exit codes: 0 built/verified · 1 digest drift or missing package · 2 unreadable or
+unwritable file · 64 usage.
 """
 
 from __future__ import annotations
@@ -26,16 +29,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import shutil
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PACKAGES = (
-    HERE / "exercise-r1" / "package",
-    HERE / "exercise-r1-defective" / "package",
-)
-TRUTH = HERE / "truth.json"
+PACKAGES = ("exercise-r1/package", "exercise-r1-defective/package")
+ARTIFACT = "artifacts/client.zip"
 
 MEMBERS = {
     "README.txt": (
@@ -85,29 +88,11 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(add_help=True)
-    parser.add_argument("--verify", action="store_true")
-    args = parser.parse_args(argv)
-
-    data = build_bytes()
-    digest = sha256(data)
-
-    for package in PACKAGES:
-        target = package / "artifacts" / "client.zip"
-        if not package.is_dir():
-            print(f"missing package: {package}", file=sys.stderr)
-            return 1
-        target.parent.mkdir(parents=True, exist_ok=True)
-        old = target.read_bytes() if target.is_file() else None
-        target.write_bytes(data)
-        state = "unchanged" if old == data else "written"
-        print(f"{state}: {target.relative_to(HERE)} sha256={digest} size={len(data)}")
-
+def truth_bytes(data: bytes) -> bytes:
     truth = {
         "artifact": {
-            "path": "artifacts/client.zip",
-            "sha256": digest,
+            "path": ARTIFACT,
+            "sha256": sha256(data),
             "size": len(data),
         },
         "members": [
@@ -125,28 +110,165 @@ def main(argv: list[str]) -> int:
             "ordering": "sorted member names",
         },
     }
-    TRUTH.write_text(json.dumps(truth, indent=2) + "\n", encoding="utf-8")
-    print(f"written: {TRUTH.relative_to(HERE)}")
+    return (json.dumps(truth, indent=2) + "\n").encode("utf-8")
 
-    if args.verify:
-        failures = []
-        for package in PACKAGES:
-            scope = json.loads((package / "scope.json").read_text(encoding="utf-8"))
-            declared = {a["path"]: a["sha256"] for a in scope.get("artifacts", [])}
-            if declared.get("artifacts/client.zip") != digest:
-                failures.append(
-                    f"{package}/scope.json declares {declared.get('artifacts/client.zip')!r}"
-                )
-            report = (package / "report.md").read_text(encoding="utf-8")
-            if digest not in report:
-                failures.append(f"{package}/report.md does not name {digest}")
-        if failures:
-            for line in failures:
-                print(f"drift: {line}", file=sys.stderr)
-            print(f"VERDICT=FAIL built-digest={digest}", file=sys.stderr)
-            return 1
+
+def outputs(data: bytes) -> dict[str, bytes]:
+    """Every file a build owns, as path relative to the fixtures root -> bytes."""
+    built = {f"{package}/{ARTIFACT}": data for package in PACKAGES}
+    built["truth.json"] = truth_bytes(data)
+    return built
+
+
+def write_atomic(target: Path, data: bytes) -> bool:
+    """Replace `target` by rename; return False, writing nothing, when it already matches."""
+    if target.is_file() and target.read_bytes() == data:
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        with temp.open("xb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+    return True
+
+
+def verify(root: Path, data: bytes) -> list[str]:
+    """Drift between the tree and what a build would produce; reads only."""
+    digest = sha256(data)
+    drift = [
+        f"{name} is not the built bytes"
+        for name, want in outputs(data).items()
+        if (root / name).read_bytes() != want
+    ]
+    for package in PACKAGES:
+        scope = json.loads((root / package / "scope.json").read_text(encoding="utf-8"))
+        declared = {a["path"]: a["sha256"] for a in scope.get("artifacts", [])}
+        if declared.get(ARTIFACT) != digest:
+            drift.append(f"{package}/scope.json declares {declared.get(ARTIFACT)!r}")
+        if digest not in (root / package / "report.md").read_text(encoding="utf-8"):
+            drift.append(f"{package}/report.md does not name {digest}")
+    return drift
+
+
+def run(root: Path, check: bool, as_json: bool = False) -> int:
+    """Build or verify the fixtures under `root`; see the module docstring for exits."""
+    data = build_bytes()
+    digest = sha256(data)
+    states: dict[str, str] = {}
+    errors: list[str] = []
+    missing = [package for package in PACKAGES if not (root / package).is_dir()]
+    if missing:
+        code, errors = 1, [f"missing package: {package}" for package in missing]
+    else:
+        try:
+            if check:
+                errors = [f"drift: {line}" for line in verify(root, data)]
+            else:
+                for name, want in outputs(data).items():
+                    states[name] = "written" if write_atomic(root / name, want) else "unchanged"
+            code = 1 if errors else 0
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            code, errors = 2, [f"could-not-evaluate: {type(error).__name__}: {error}"]
+    if as_json:
+        print(json.dumps({"mode": "verify" if check else "build", "sha256": digest,
+                          "size": len(data), "files": states, "errors": errors, "exit": code}))
+        return code
+    for name, state in states.items():
+        print(f"{state}: {name}")
+    for line in errors:
+        print(line, file=sys.stderr)
+    if code:
+        print(f"VERDICT={'FAIL' if code == 1 else 'ERROR'} built-digest={digest}", file=sys.stderr)
+    elif check:
         print(f"verified: 2 packages bind {digest}")
-    return 0
+    else:
+        print(f"built: sha256={digest} size={len(data)}")
+    return code
+
+
+def self_test() -> int:
+    import contextlib
+    import io
+
+    def snapshot(root: Path) -> dict[str, tuple[bytes, int, int]]:
+        return {
+            str(p.relative_to(root)): (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_ino)
+            for p in root.rglob("*") if p.is_file()
+        }
+
+    def quiet(root: Path, check: bool) -> int:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return run(root, check)
+
+    client = f"{PACKAGES[0]}/{ARTIFACT}"
+    # label, file to damage, new bytes (None deletes it), verify exit, does a build repair it
+    cases = [
+        ("clean", None, None, 0, True),
+        ("tampered artifact", client, b"not a zip", 1, True),
+        ("tampered truth", "truth.json", b"{}\n", 1, True),
+        ("missing artifact", client, None, 2, True),
+        ("scope names another digest", f"{PACKAGES[0]}/scope.json", b'{"artifacts": []}', 1, False),
+        ("report names no digest", f"{PACKAGES[1]}/report.md", b"# report\n", 1, False),
+        ("unreadable scope", f"{PACKAGES[1]}/scope.json", b"{", 2, False),
+    ]
+    failures = []
+    for label, name, damage, want, repairs in cases:
+        with tempfile.TemporaryDirectory(prefix="bounty-triage-build-") as temp:
+            root = Path(temp) / "fixtures"
+            for package in PACKAGES:
+                shutil.copytree(HERE / package, root / package)
+            quiet(root, False)
+            if name and damage is None:
+                (root / name).unlink()
+            elif name:
+                (root / name).write_bytes(damage)
+            before = snapshot(root)
+            got = quiet(root, True)
+            if got != want:
+                failures.append(f"{label}: --verify exit {got}, want {want}")
+            if snapshot(root) != before:
+                failures.append(f"{label}: --verify changed the tree")
+            if quiet(root, False) != 0 or quiet(root, True) != (0 if repairs else want):
+                failures.append(f"{label}: unexpected state after a build")
+            built = snapshot(root)
+            quiet(root, False)
+            if snapshot(root) != built:
+                failures.append(f"{label}: a second build rewrote files")
+            if any(p.endswith(".tmp") for p in built):
+                failures.append(f"{label}: temp file left behind")
+    for line in failures:
+        print(f"self-test: {line}", file=sys.stderr)
+    print(f"self-test: {len(cases)} cases, {len(failures)} failure(s)")
+    print(f"VERDICT={'FAIL' if failures else 'PASS'}")
+    return 1 if failures else 0
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:  # usage errors use the lane's 64
+        self.print_usage(sys.stderr)
+        print(f"error: {message}", file=sys.stderr)
+        raise SystemExit(64)
+
+
+def main(argv: list[str]) -> int:
+    parser = Parser(add_help=True, allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify", action="store_true")
+    mode.add_argument("--self-test", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    if len(set(argv)) != len(argv):
+        parser.error("repeated option")
+    if args.self_test:
+        if args.json:
+            parser.error("--self-test takes no other option")
+        return self_test()
+    return run(HERE, args.verify, args.json)
 
 
 if __name__ == "__main__":
