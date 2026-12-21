@@ -29,9 +29,13 @@ each re-derived from bytes or from the lane's git object store, never from prose
        resolve under `git cat-file -e <h>^{commit}` in the lane repo, unless an
        appended `erratum: \\`bad\\` -> \\`good\\`` line names a resolving `good`.
   SM6  SCORECARD K statement (v3, the frozen rule of
-       `reports/round-91/claims.md` §C1): take the LAST SCORECARD line that
-       names `K_HELD_BACKED`; its *stated region* is cell index 2 when that
-       line is a `|`-delimited table row of at least 5 cells, else the whole
+       `reports/round-91/claims.md` §C1, step 1 narrowed 2026-12-21): among the
+       SCORECARD lines that name `K_HELD_BACKED`, take the LAST *K claim row*,
+       a `|`-delimited table row of at least 5 cells whose axis cell (index 1)
+       names the ground `K` or whose stated cell names the metric; prose and
+       rows on another axis that only mention the metric are not statements.
+       With no table row at all, take the last line. The *stated region* is
+       cell index 2 of a row, else the whole
        line; truncate the region at the first `K_HELD_BACKED_STRICT`; then read
        the first `N/D` group immediately following the `K_HELD_BACKED` token
        (skipping non-digits, allowing an optional parenthesised score such as
@@ -53,7 +57,8 @@ Usage:
         A clean synthetic tree scores 0; one planted defect per class scores
         exactly that class; two real-format SM6 legs plant a row whose stated
         cell is false while the pointer cell agrees, and a row whose stated
-        cell is true while the pointer cell disagrees; a file-less root exits 2.
+        cell is true while the pointer cell disagrees; six row-selection legs
+        put a non-claim mention below the claim row; a file-less root exits 2.
         Exit 0 iff all hold.
 
 Read-only: it reads TREE and runs `git cat-file -e` in LANE; it writes nothing
@@ -197,14 +202,33 @@ PAIR = r"(\d+)\s*/\s*(\d+)"
 ARROW = r"(?:\s*(?:\(\s*[\d.]+\s*\))?\s*(?:→|->)\s*(\d+)\s*/\s*(\d+))?"
 
 
-def stated_region(line):
-    """Step 2: cell index 2 of a `|`-delimited row of >= 5 cells, else the whole line."""
+def row_cells(line):
+    """The cells of a `|`-delimited row of >= 5 cells, else None."""
     s = line.strip()
     if s.startswith("|") and s.endswith("|"):
         cells = s.split("|")
         if len(cells) >= 5:
-            return cells[2]
-    return s
+            return cells
+    return None
+
+
+def k_statement(scorecard):
+    """Step 1: the last K claim row naming `K_HELD_BACKED`. Rows on another axis and prose
+    lines that mention the metric are skipped, never read as the claim; a claim row that
+    states no number is still selected (and scores). None when only non-claim rows name it."""
+    named = [l for l in scorecard.splitlines() if "K_HELD_BACKED" in l]
+    rows = [(l, row_cells(l)) for l in named if row_cells(l)]
+    claims = [l for l, cells in rows if re.search(r"(?<!\w)K(?!\w)", cells[1])
+              or re.search(r"K_HELD_BACKED(?!_STRICT)", cells[2])]
+    if rows:
+        return claims[-1] if claims else None
+    return named[-1] if named else None
+
+
+def stated_region(line):
+    """Step 2: cell index 2 of a `|`-delimited row of >= 5 cells, else the whole line."""
+    cells = row_cells(line)
+    return cells[2] if cells else line.strip()
 
 
 def sm6(root):
@@ -213,7 +237,7 @@ def sm6(root):
     (the counter/probe column) quotes the same counter but is NOT the
     statement. Read the stated region only:
 
-      1. the LAST SCORECARD line containing `K_HELD_BACKED`;
+      1. the LAST K claim row containing `K_HELD_BACKED` (`k_statement`);
       2. its stated region = cell index 2 if it is a `|` row of >= 5 cells,
          else the whole line;
       3. truncate at the first `K_HELD_BACKED_STRICT` (a different metric);
@@ -228,10 +252,10 @@ def sm6(root):
     readme = txt(root / "corpus/README.md")
     rows = [l for l in readme.splitlines() if re.match(r"^\| C[0-9]+ ", l)]
     held = sum(1 for l in rows if re.search(r"\|\s*held\s*\|\s*$", l))
-    last = [l for l in txt(root / "SCORECARD.md").splitlines() if "K_HELD_BACKED" in l]
-    if not last:
+    statement = k_statement(txt(root / "SCORECARD.md"))
+    if statement is None:
         return 1
-    region = stated_region(last[-1]).split("K_HELD_BACKED_STRICT")[0]
+    region = stated_region(statement).split("K_HELD_BACKED_STRICT")[0]
     got = None
     m = re.search(r"K_HELD_BACKED", region)
     if m:
@@ -293,6 +317,13 @@ def _table_row(root, row):
         txt(root / "corpus/README.md") + "| C15 | s | k | w | frontier |\n", encoding="utf-8")
     (root / "SCORECARD.md").write_text(
         "## Round 61 x\nPre-registration `aaaaaaa` ok.\n" + row + "\n", encoding="utf-8")
+
+
+TRUE_ROW = ("| coverage — knowledge-map ground K (C1) | `K` **7/15 → 8/15**; C14 held | "
+            "`counter.py` (`C1_K_HELD_BACKED=8/15`) | `aaaaaaa` → `bbbbbbb` | improved |")
+FALSE_ROW = TRUE_ROW.replace("7/15 → 8/15", "8/15 → 9/15")
+NO_HARM_ROW = ("| C02 no-harm (reported) | C02 row byte-identical; 3/3 legs intact | v8 fails "
+               "`C1_K_HELD_BACKED` (K 8 vs the profile's 7) | same | no harm |")
 
 
 def self_test():
@@ -386,6 +417,18 @@ def self_test():
             ("SM6", "row: stated cell carries scores only, pointer carries the N/D", lambda r: _table_row(r,
                 "| coverage — knowledge-map ground (K) | 2.9 → **4.3** | probe `K_HELD_BACKED` "
                 "(`K_HELD_BACKED` 8/15 → 8/15) | `aaaaaaa` → `bbbbbbb` | improved |"), 1),
+            # row-selection legs: a later mention of the metric is not the K statement
+            ("SM6", "true claim row, later no-harm row names the metric",
+             lambda r: _table_row(r, TRUE_ROW + "\n" + NO_HARM_ROW), 0),
+            ("SM6", "FALSE claim row is not hidden by a later no-harm row",
+             lambda r: _table_row(r, FALSE_ROW + "\n" + NO_HARM_ROW), 1),
+            ("SM6", "true claim row, later prose names the metric",
+             lambda r: _table_row(r, TRUE_ROW + "\nThe `K_HELD_BACKED` counter was re-run 3/3 times."), 0),
+            ("SM6", "two claim rows, the last one FALSE",
+             lambda r: _table_row(r, TRUE_ROW + "\n" + FALSE_ROW), 1),
+            ("SM6", "the last claim row states no number, an older row is true",
+             lambda r: _table_row(r, TRUE_ROW + "\n" + TRUE_ROW.replace("**7/15 → 8/15**", "improved")), 1),
+            ("SM6", "only a non-claim row names the metric", lambda r: _table_row(r, NO_HARM_ROW), 1),
         ]
         for i, (cls, label, mutate, want) in enumerate(probes):
             t = d / f"probe{i}"
@@ -400,7 +443,7 @@ def self_test():
         if required(empty):
             print("SELFTEST FAIL empty root counted as evaluable")
             return 1
-    print("SELFTEST OK: clean 0; six planted defects each scored exactly their class; twenty-four tightened-class probes (six v2 denominator legs, four v3 real-format legs where the stated cell and the pointer cell disagree) scored as declared; erratum excuses only a resolving, prefix-sharing correction")
+    print("SELFTEST OK: clean 0; six planted defects each scored exactly their class; thirty tightened-class probes (six v2 denominator legs, four v3 real-format legs where the stated cell and the pointer cell disagree, six row-selection legs) scored as declared; erratum excuses only a resolving, prefix-sharing correction")
     return 0
 
 
