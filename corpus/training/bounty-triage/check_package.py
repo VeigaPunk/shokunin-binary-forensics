@@ -490,14 +490,20 @@ class Parser(argparse.ArgumentParser):
 
 
 def main(argv: list[str]) -> int:
-    parser = Parser(add_help=True)
+    parser = Parser(add_help=True, allow_abbrev=False)
     parser.add_argument("--package", type=Path)
     parser.add_argument("--as-of", default=None)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
+    options = [a.split("=", 1)[0] for a in argv if a.startswith("--")]
+    repeated = sorted({o for o in options if options.count(o) > 1})
+    if repeated:
+        parser.error(f"repeated option: {', '.join(repeated)}")
 
     if args.self_test:
+        if len(argv) > 1:
+            parser.error("--self-test takes no other option")
         return run_self_test()
     if args.package is None:
         parser.error("--package or --self-test is required")

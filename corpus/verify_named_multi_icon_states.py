@@ -3,7 +3,7 @@
 from pathlib import Path
 from hashlib import sha256
 from struct import unpack_from
-import copy, json
+import copy, json, sys
 ROOT=Path(__file__).resolve().parent
 # Historical producer corpus; identity for saved artifact paths/receipt commands only, never read through it.
 HIST=Path('/home/vgpnk/Projects/prymeagnt/revenger/.shokunin/revenger/corpus')
@@ -103,4 +103,7 @@ def main():
    req(str(error)==f'r{r} normalized result',f'r{r} unexpected rejection: {error}')
   else: raise AssertionError(f'r{r} forged claim accepted')
  print(f'PASS: {N} positive checks; 2/2 forged claims rejected (r56 candidate, r57 size). Limits: authored r55-r57 fixtures, not general PE validation.')
-if __name__=='__main__': main()
+if __name__=='__main__':
+ if sys.argv[1:] not in ([],['--self-test']):
+  print('usage: verify_named_multi_icon_states.py [--self-test]',file=sys.stderr); sys.exit(64)
+ main()
